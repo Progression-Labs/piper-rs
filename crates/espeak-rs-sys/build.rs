@@ -28,25 +28,35 @@ fn get_cargo_target_dir() -> Result<std::path::PathBuf, Box<dyn std::error::Erro
     Ok(target_dir.to_path_buf())
 }
 
+/// Copies `src` to `dst`, whole or not at all: it is copied beside `dst` and renamed when the copy
+/// is done. `dst` is taken as made wherever it exists, so a build stopped halfway through a copy
+/// must not leave one there: every later build in that target directory failed on it.
 fn copy_folder(src: &Path, dst: &Path) {
-    std::fs::create_dir_all(dst).expect("Failed to create dst directory");
-    if cfg!(unix) {
-        std::process::Command::new("cp")
-            .arg("-rf")
-            .arg(src)
-            .arg(dst.parent().unwrap())
-            .status()
-            .expect("Failed to execute cp command");
+    let partial = dst.with_extension("partial");
+    if partial.exists() {
+        std::fs::remove_dir_all(&partial).expect("removing an unfinished copy");
     }
-
-    if cfg!(windows) {
-        std::process::Command::new("robocopy.exe")
-            .arg("/e")
-            .arg(src)
-            .arg(dst)
-            .status()
-            .expect("Failed to execute robocopy command");
-    }
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        ("robocopy.exe", &["/e"])
+    } else {
+        ("cp", &["-rf"])
+    };
+    // robocopy takes its options in any place, and cp makes `partial` the copy as it is not there.
+    let status = Command::new(program)
+        .args(args)
+        .arg(src)
+        .arg(&partial)
+        .status()
+        .unwrap_or_else(|e| panic!("running {program}: {e}"));
+    // robocopy's codes below 8 say what it copied; 8 and up are failures.
+    let copied = status.success() || (cfg!(windows) && status.code().is_some_and(|c| c < 8));
+    assert!(
+        copied,
+        "copying {} to {}: {program} ended with {status}",
+        src.display(),
+        partial.display()
+    );
+    std::fs::rename(&partial, dst).expect("naming the finished copy");
 }
 
 fn extract_lib_names(out_dir: &Path, build_shared_libs: bool) -> Vec<String> {
